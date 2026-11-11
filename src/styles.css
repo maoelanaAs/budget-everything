@@ -7,8 +7,9 @@
   --soft: #e9f1ed; --brand-green: #176b50;
   color-scheme: light;
 }
+/* Tema gelap: otomatis mengikuti perangkat, kecuali dipaksa lewat Pengaturan (data-theme di <html>). */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0c1411; --surface: #14201c; --ink: #eaf3ef; --muted: #93a79f; --line: #22332d; --track: #22332d;
     --accent: #f4b942; --on-accent: #172d28;
     --hero: #176b50; --hero-ink: #ffffff;
@@ -17,6 +18,15 @@
     color-scheme: dark;
   }
 }
+:root[data-theme="dark"] {
+  --bg: #0c1411; --surface: #14201c; --ink: #eaf3ef; --muted: #93a79f; --line: #22332d; --track: #22332d;
+  --accent: #f4b942; --on-accent: #172d28;
+  --hero: #176b50; --hero-ink: #ffffff;
+  --ok: #3dd6a0; --warn: #f4b942; --over: #ff7a85; --pos: #3dd6a0; --neg: #ff7a85;
+  --soft: #1c2c26; --brand-green: #3dd6a0;
+  color-scheme: dark;
+}
+:root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); font: 400 16px/1.45 'Plus Jakarta Sans Variable', system-ui, -apple-system, 'Segoe UI', sans-serif; -webkit-text-size-adjust: 100%; font-variant-numeric: tabular-nums; }
 h1 { font-size: 1.6rem; line-height: 1.15; margin: 0; font-weight: 800; letter-spacing: -.02em; }
@@ -205,7 +215,8 @@ legend { font-size: .88rem; font-weight: 700; margin-bottom: 10px; padding: 0; }
 
 /* ----- merek ----- */
 .brand-logo { width: 84px; height: 84px; display: block; object-fit: contain; }
-@media (prefers-color-scheme: dark) { .brand-logo { filter: drop-shadow(0 0 1px rgba(255,255,255,.55)) drop-shadow(0 0 12px rgba(61,214,160,.22)); } }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .brand-logo { filter: drop-shadow(0 0 1px rgba(255,255,255,.55)) drop-shadow(0 0 12px rgba(61,214,160,.22)); } }
+:root[data-theme="dark"] .brand-logo { filter: drop-shadow(0 0 1px rgba(255,255,255,.55)) drop-shadow(0 0 12px rgba(61,214,160,.22)); }
 .wordmark { display: grid; font-size: 2rem; line-height: 1.02; letter-spacing: -.03em; font-weight: 800; }
 .wordmark span:first-child { color: var(--ink); }
 .wordmark span:last-child { color: var(--brand-green); }
@@ -322,3 +333,7 @@ a.ghost.addcat { text-decoration: none; text-align: center; }
 .picker-opt.off { opacity: .45; cursor: default; }
 .picker-none { padding: 16px 10px; margin: 0; }
 @media (min-width: 900px) { .picker-sheet { bottom: auto; top: 12vh; border-radius: 24px; } }
+
+.themebox { padding: 14px 16px; }
+.themebox .seg { margin-bottom: 10px; }
+.themebox p { margin: 0; }

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Icon } from '../components'
 import { supabase } from '../supabase'
+import { getTheme, setTheme, type Theme } from '../theme'
 
 type IconName = 'plus' | 'wallet' | 'target' | 'tag'
 
@@ -18,6 +19,8 @@ function Item({ to, icon, title, hint }: { to: string; icon: ReactNode; title: s
 export default function Settings() {
   const [email, setEmail] = useState('')
   useEffect(() => { supabase.auth.getUser().then(({ data }) => setEmail(data.user?.email ?? '')) }, [])
+  const [theme, setThemeState] = useState<Theme>(getTheme)
+  const pickTheme = (t: Theme) => { setTheme(t); setThemeState(t) }
   const ic = (name: IconName) => <Icon name={name} />
 
   return (
@@ -29,6 +32,16 @@ export default function Settings() {
           <div><h3>Akun masuk</h3><span className="muted small">{email || 'Memuat…'}</span></div>
           <button className="ghost small-btn" onClick={() => confirm('Keluar dari akun ini?') && supabase.auth.signOut()}>Keluar</button>
         </div>
+      </section>
+
+      <h2 className="section">Tampilan</h2>
+      <section className="sheet themebox">
+        <div className="seg" role="radiogroup" aria-label="Tema aplikasi">
+          {([['system', 'Ikuti perangkat'], ['light', 'Terang'], ['dark', 'Gelap']] as [Theme, string][]).map(([v, label]) => (
+            <button key={v} type="button" role="radio" aria-checked={theme === v} className={theme === v ? 'on' : ''} onClick={() => pickTheme(v)}>{label}</button>
+          ))}
+        </div>
+        <p className="muted small">{theme === 'system' ? 'Tema mengikuti pengaturan terang atau gelap di perangkat Anda.' : theme === 'light' ? 'Selalu memakai tema terang.' : 'Selalu memakai tema gelap.'}</p>
       </section>
 
       <h2 className="section">Kategori</h2>

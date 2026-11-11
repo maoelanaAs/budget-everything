@@ -6,6 +6,9 @@ import '@fontsource-variable/plus-jakarta-sans'
 import App from './App'
 import { ToastProvider } from './components'
 import './styles.css'
+import { initTheme } from './theme'
+
+initTheme()
 
 const client = new QueryClient({ defaultOptions: { queries: { staleTime: 15_000, refetchOnWindowFocus: true } } })
 
