@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { BackHead, Icon, Loading, MonthPicker, emoji, formatMoneyInput, parseMoney, useToast } from '../components'
+import { BackHead, Icon, Loading, MonthPicker, Picker, emoji, formatMoneyInput, parseMoney, useToast } from '../components'
 import { useBudgets, useCategories } from '../data'
 import { monthStart, rp, shiftMonth } from '../format'
 import { supabase } from '../supabase'
@@ -118,12 +118,11 @@ export default function Budgets() {
       })}
 
       <section className="sheet">
-        <div className="sheet-head"><div><h3>Tambah ke anggaran</h3><span className="muted small">Ketuk kategori untuk memasukkannya ke bulan ini</span></div></div>
+        <div className="sheet-head"><div><h3>Tambah ke anggaran</h3><span className="muted small">Pilih kategori untuk memasukkannya ke bulan ini</span></div></div>
         {available.length ? (
-          <div className="chips pad">
-            {available.map((c) => (
-              <button key={c.id} type="button" className="chip" onClick={() => add(c.id)}><span aria-hidden="true">{emoji(c.name, c.icon)}</span>{c.name}<Icon name="plus" /></button>
-            ))}
+          <div className="pad">
+            <Picker label="Tambah kategori ke anggaran" value="" placeholder="Pilih kategori untuk ditambahkan…" onChange={add}
+              options={available.map((c) => ({ value: c.id, label: c.name, icon: emoji(c.name, c.icon), hint: GRP_LABEL[c.grp ?? 'want'] }))} />
           </div>
         ) : (
           <p className="muted small pad">Semua kategori sudah masuk anggaran.</p>

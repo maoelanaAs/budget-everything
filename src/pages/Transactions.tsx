@@ -6,7 +6,7 @@ import { dayLabel, monthStart, rp } from '../format'
 import { supabase } from '../supabase'
 
 type Kind = 'expense' | 'income' | 'transfer' | 'adjustment'
-interface Row { key: string; date: string; table: 'transactions' | 'transfers'; id: string; kind: Kind; icon: string; title: string; sub: string; amount: number }
+interface Row { key: string; date: string; table: 'transactions' | 'transfers'; id: string; kind: Kind; icon: string; title: string; sub: string; amount: number; splitId?: string; splitCount?: number }
 
 const FILTERS: { v: '' | Kind; label: string }[] = [
   { v: '', label: 'Semua' }, { v: 'expense', label: 'Pengeluaran' }, { v: 'income', label: 'Pemasukan' },
@@ -31,12 +31,16 @@ export default function Transactions() {
     const cn = new Map((cats.data ?? []).map((c) => [c.id, c.name]))
     const ci = new Map((cats.data ?? []).map((c) => [c.id, c.icon]))
     const an = new Map((accs.data ?? []).map((a) => [a.id, a.name]))
+    // setiap alokasi split tampil sebagai baris sendiri; split_id hanya dipakai untuk tanda dan tombol ubah
+    const splitCount = new Map<string, number>()
+    for (const t of txs.data ?? []) if (t.split_id) splitCount.set(t.split_id, (splitCount.get(t.split_id) ?? 0) + 1)
     const a: Row[] = (txs.data ?? []).map((t) => {
       const name = t.type === 'adjustment' ? 'Koreksi saldo' : cn.get(t.category_id ?? '') ?? 'Tanpa kategori'
       return {
         key: 't' + t.id, date: t.tx_date, table: 'transactions', id: t.id, kind: t.type,
         icon: t.type === 'adjustment' ? '⚖️' : emoji(name, ci.get(t.category_id ?? '')), title: name,
-        sub: [an.get(t.account_id), t.note].filter(Boolean).join(' – '), amount: t.amount,
+        sub: [t.split_id ? `Bagian dari split (${splitCount.get(t.split_id)} kategori)` : '', an.get(t.account_id), t.note].filter(Boolean).join(' – '), amount: t.amount,
+        splitId: t.split_id ?? undefined,
       }
     })
     const b: Row[] = (trs.data ?? []).map((t) => ({
@@ -58,7 +62,8 @@ export default function Transactions() {
     : <b>{rp(r.amount)}</b>
 
   function remove(r: Row) {
-    if (!confirm(`Hapus "${r.title}" sebesar ${rp(Math.abs(r.amount))}? Saldo akun akan dihitung ulang.`)) return
+    const note = r.splitId ? ' Ini bagian dari transaksi split; alokasi lain tidak ikut terhapus.' : ''
+    if (!confirm(`Hapus "${r.title}" sebesar ${rp(Math.abs(r.amount))}? Saldo akun dan anggaran akan dihitung ulang.${note}`)) return
     del.mutate({ table: r.table, id: r.id }, { onSuccess: () => { setOpen(''); toast('Catatan dihapus') } })
   }
 
@@ -105,7 +110,7 @@ export default function Transactions() {
                   </button>
                   {open === r.key && (
                     <div className="tx-actions">
-                      <button className="icon-btn" aria-label="Ubah catatan" title="Ubah" onClick={() => nav(`/ubah/${r.table}/${r.id}`)}><Icon name="edit" /></button>
+                      <button className="icon-btn" aria-label="Ubah catatan" title={r.splitId ? 'Ubah seluruh transaksi split' : 'Ubah'} onClick={() => nav(r.splitId ? `/ubah/split/${r.splitId}` : `/ubah/${r.table}/${r.id}`)}><Icon name="edit" /></button>
                       <button className="icon-btn danger" aria-label="Hapus catatan" title="Hapus" onClick={() => remove(r)}><Icon name="trash" /></button>
                     </div>
                   )}

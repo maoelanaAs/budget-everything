@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
-import { setHidden, monthLabel, monthLabelShort, monthStart, shiftMonth } from './format'
+import { rp, setHidden, monthLabel, monthLabelShort, monthStart, shiftMonth } from './format'
 
 /* ---------- ikon kategori ---------- */
 const EMOJI: Record<string, string> = {
@@ -149,6 +150,202 @@ export const formatMoneyInput = (raw: string, allowNegative = false) => {
   return (neg ? '-' : '') + grouped + (rest.length ? ',' + rest.join('').slice(0, 2) : '')
 }
 export const parseMoney = (s: string) => Number(s.replace(/\./g, '').replace(',', '.'))
+
+/* ---------- input nominal dengan kalkulator (khusus layar sentuh) ---------- */
+const OPS = '+−×÷'
+const isOp = (c: string) => OPS.includes(c)
+const r2 = (n: number) => Math.round(n * 100) / 100
+const toRaw = (v: string) => v.replace(/\./g, '')
+const hasOp = (e: string) => [...e].some(isOp)
+const fmtExpr = (e: string) => e.split(/([+−×÷])/).map((t) => (isOp(t) ? ` ${t} ` : formatMoneyInput(t))).join('')
+/** Hitung ekspresi: × ÷ lebih dulu, lalu + −. Operator di ujung diabaikan. null = kosong atau tidak valid. */
+export function calcEval(expr: string): number | null {
+  const parts = expr.split(/([+−×÷])/).filter((t) => t !== '')
+  while (parts.length && isOp(parts[parts.length - 1])) parts.pop()
+  if (!parts.length) return null
+  const nums: number[] = [], ops: string[] = []
+  for (const t of parts) {
+    if (isOp(t)) ops.push(t)
+    else nums.push(Number(t.replace(',', '.')))
+  }
+  if (nums.some((n) => Number.isNaN(n))) return null
+  const vals = [nums[0]], addOps: string[] = []
+  ops.forEach((op, i) => {
+    const n = nums[i + 1]
+    if (op === '×') vals[vals.length - 1] *= n
+    else if (op === '÷') { if (n === 0) vals[vals.length - 1] = NaN; else vals[vals.length - 1] /= n }
+    else { addOps.push(op); vals.push(n) }
+  })
+  let total = vals[0]
+  addOps.forEach((op, i) => { total = op === '+' ? total + vals[i + 1] : total - vals[i + 1] })
+  return Number.isFinite(total) ? r2(total) : null
+}
+const emitValue = (e: string) => {
+  const r = calcEval(e)
+  return r === null || r <= 0 ? '' : formatMoneyInput(String(r).replace('.', ','))
+}
+function useCoarse() {
+  const [c] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches)
+  return c
+}
+
+type CalcProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'> & { value: string; onChange: (v: string) => void }
+/** Di HP/tablet: keyboard bawaan diganti keypad kalkulator (+ − × ÷). Di komputer: input angka biasa. */
+export function CalcInput({ value, onChange, ...rest }: CalcProps) {
+  const coarse = useCoarse()
+  const [open, setOpen] = useState(false)
+  const [expr, setExpr] = useState(() => toRaw(value))
+  const last = useRef(value)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const padRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => { if (value !== last.current) { last.current = value; setExpr(toRaw(value)) } }, [value])
+
+  const commit = (e: string) => { setExpr(e); const out = emitValue(e); last.current = out; onChange(out) }
+  const close = () => {
+    const r = calcEval(expr)
+    if (hasOp(expr) && r !== null && r > 0) commit(String(r).replace('.', ','))
+    setOpen(false)
+    inputRef.current?.blur()
+  }
+
+  useEffect(() => {
+    if (!open) return
+    document.body.classList.add('calc-open')
+    const away = (e: Event) => {
+      const t = e.target as Node
+      if (padRef.current?.contains(t) || inputRef.current?.contains(t)) return
+      close()
+    }
+    document.addEventListener('pointerdown', away)
+    const id = window.setTimeout(() => inputRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 60)
+    return () => { document.body.classList.remove('calc-open'); document.removeEventListener('pointerdown', away); window.clearTimeout(id) }
+  })
+
+  if (!coarse) return <input {...rest} inputMode="decimal" autoComplete="off" value={value} onChange={(e) => onChange(formatMoneyInput(e.target.value))} />
+
+  const press = (k: string) => {
+    let e = expr
+    const lastCh = e.slice(-1)
+    const curNum = e.split(/[+−×÷]/).pop() ?? ''
+    if (/^\d$/.test(k) || k === '000') {
+      if (curNum === '' && k === '000') return
+      const [int, dec] = curNum.split(',')
+      if (dec !== undefined ? dec.length >= 2 : int.replace(/^0+(?=\d)/, '').length + k.length > 14) return
+      e = curNum === '0' && k !== '000' ? e.slice(0, -1) + k : curNum === '0' ? e : e + k
+    } else if (k === ',') {
+      if (curNum.includes(',')) return
+      e = e === '' || isOp(lastCh) ? e + '0,' : e + ','
+    } else if (isOp(k)) {
+      if (e === '') return
+      e = isOp(lastCh) ? e.slice(0, -1) + k : e + k
+    } else if (k === '⌫') e = e.slice(0, -1)
+    else if (k === 'C') e = ''
+    else if (k === '=') { const r = calcEval(e); if (r === null || r <= 0) return; e = String(r).replace('.', ',') }
+    commit(e)
+  }
+
+  const onKey = (ev: React.KeyboardEvent) => {
+    const map: Record<string, string> = { '+': '+', '-': '−', '*': '×', '/': '÷', ',': ',', '.': ',', Backspace: '⌫' }
+    if (/^\d$/.test(ev.key) || map[ev.key]) { ev.preventDefault(); setOpen(true); press(/^\d$/.test(ev.key) ? ev.key : map[ev.key]) }
+    else if (ev.key === 'Enter') { ev.preventDefault(); hasOp(expr) ? press('=') : close() }
+    else if (ev.key === 'Escape') close()
+  }
+
+  const result = calcEval(expr)
+  const shown = open ? fmtExpr(expr) : value
+  const keys = ['C', '⌫', '÷', '×', '7', '8', '9', '−', '4', '5', '6', '+', '1', '2', '3', '=', '0', '000', ',']
+  const names: Record<string, string> = { C: 'Kosongkan', '⌫': 'Hapus satu karakter', '÷': 'Bagi', '×': 'Kali', '−': 'Kurang', '+': 'Tambah', '=': 'Hitung hasil', ',': 'Koma desimal' }
+
+  return (
+    <>
+      <input {...rest} ref={inputRef} readOnly inputMode="none" autoComplete="off" value={shown} onChange={() => {}} onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onKeyDown={onKey} />
+      {open && createPortal(
+        <div ref={padRef} className="calcpad" role="group" aria-label="Kalkulator nominal" onMouseDown={(e) => e.preventDefault()}>
+          <p className="calcpad-res" role="status">
+            {hasOp(expr) ? (result === null ? 'Hasil belum valid' : result <= 0 ? 'Hasil harus lebih dari 0' : `= ${rp(result)}`) : 'Ketuk angka, atau pakai + − × ÷ untuk menghitung'}
+          </p>
+          <div className="calcpad-keys">
+            {keys.map((k) => (
+              <button key={k} type="button" className={isOp(k) || k === '=' ? 'op' : k === 'C' || k === '⌫' ? 'fn' : ''} aria-label={names[k]} onClick={() => press(k)}>{k}</button>
+            ))}
+            <button type="button" className="done" onClick={close}>Selesai</button>
+          </div>
+        </div>,
+        document.body,
+      )}
+    </>
+  )
+}
+
+/* ---------- dropdown dengan pencarian (pengganti deretan pill) ---------- */
+export interface PickOption { value: string; label: string; icon?: string; disabled?: boolean; hint?: string }
+export function Picker({ label, value, options, onChange, placeholder = 'Pilih…' }: {
+  label: string; value: string; options: PickOption[]; onChange: (v: string) => void; placeholder?: string
+}) {
+  const coarse = useCoarse()
+  const uid = useId()
+  const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  const [active, setActive] = useState(0)
+  const btn = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const sel = options.find((o) => o.value === value)
+  const list = options.filter((o) => o.label.toLowerCase().includes(q.trim().toLowerCase()))
+
+  const show = () => { setQ(''); setActive(Math.max(0, options.findIndex((o) => o.value === value))); setOpen(true) }
+  const close = () => { setOpen(false); btn.current?.focus() }
+  const pick = (o?: PickOption) => { if (!o || o.disabled) return; onChange(o.value); close() }
+
+  useEffect(() => {
+    if (!open) return
+    document.body.style.overflow = 'hidden'
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
+    document.addEventListener('keydown', esc)
+    return () => { document.body.style.overflow = ''; document.removeEventListener('keydown', esc) }
+  })
+  useEffect(() => { listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' }) }, [active, open, q])
+
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActive(Math.min(list.length - 1, active + 1)) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(Math.max(0, active - 1)) }
+    else if (e.key === 'Enter') { e.preventDefault(); pick(list[active]) }
+  }
+
+  return (
+    <>
+      <button ref={btn} type="button" className={'picker' + (sel ? '' : ' empty')} aria-haspopup="dialog" aria-expanded={open}
+        aria-label={`${label}: ${sel ? sel.label : 'belum dipilih'}`} onClick={show}>
+        {sel?.icon && <span className="picker-ico" aria-hidden="true">{sel.icon}</span>}
+        <span className="picker-val">{sel ? sel.label : placeholder}</span>
+        <i aria-hidden="true">▾</i>
+      </button>
+      {open && createPortal(
+        <div className="picker-layer">
+          <div className="picker-backdrop" onClick={close} />
+          <div className="picker-sheet" role="dialog" aria-modal="true" aria-label={label}>
+            <div className="picker-head"><b>{label}</b><button type="button" className="icon-btn mini" aria-label="Tutup" onClick={close}><Icon name="close" /></button></div>
+            <input className="picker-search" type="search" autoComplete="off" autoFocus={!coarse} placeholder="Cari…" aria-label={`Cari ${label.toLowerCase()}`}
+              role="combobox" aria-expanded="true" aria-controls={uid + 'l'} aria-activedescendant={list[active] ? `${uid}o${active}` : undefined}
+              value={q} onChange={(e) => { setQ(e.target.value); setActive(0) }} onKeyDown={onKey} />
+            <div ref={listRef} id={uid + 'l'} className="picker-list" role="listbox" aria-label={label}>
+              {list.map((o, i) => (
+                <button key={o.value} id={`${uid}o${i}`} type="button" role="option" aria-selected={o.value === value} aria-disabled={o.disabled} data-active={i === active}
+                  className={'picker-opt' + (o.value === value ? ' on' : '') + (o.disabled ? ' off' : '')} onClick={() => pick(o)} onMouseMove={() => setActive(i)}>
+                  {o.icon && <span className="picker-ico" aria-hidden="true">{o.icon}</span>}
+                  <span className="picker-val">{o.label}{o.hint && <small className="muted">{o.hint}</small>}</span>
+                  {o.value === value && <span aria-hidden="true">✓</span>}
+                </button>
+              ))}
+              {list.length === 0 && <p className="muted small picker-none">Tidak ada hasil untuk “{q}”.</p>}
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+    </>
+  )
+}
 
 /* ---------- toast ---------- */
 const ToastCtx = createContext<(msg: string) => void>(() => {})

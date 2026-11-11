@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Loading, emoji, formatMoneyInput, parseMoney, useToast } from '../components'
+import { CalcInput, Icon, Loading, Picker, Switch, emoji, formatMoneyInput, parseMoney, useToast } from '../components'
 import { useAllAccounts, useAction, useCategories } from '../data'
 import { iso, rp, today } from '../format'
 import { supabase } from '../supabase'
@@ -13,6 +13,11 @@ const DONE: Record<Mode, string> = { expense: 'Pengeluaran', income: 'Pemasukan'
 const LAST = 'budgeting:last-account'
 const readLast = () => { try { return localStorage.getItem(LAST) ?? '' } catch { return '' } }
 const writeLast = (v: string) => { try { localStorage.setItem(LAST, v) } catch { /* abaikan */ } }
+const round2 = (n: number) => Math.round(n * 100) / 100
+interface Alloc { key: number; category: string; amount: string }
+let allocKey = 0
+const newAlloc = (category = ''): Alloc => ({ key: ++allocKey, category, amount: '' })
+const SPLIT_HINT = 'Fitur Split Transaction belum aktif di database. Jalankan SQL di supabase/migrations/002_split_transaction.sql lalu coba lagi.'
 const yesterday = () => { const d = new Date(); d.setDate(d.getDate() - 1); return iso(d) }
 
 export default function AddEntry() {
@@ -20,11 +25,17 @@ export default function AddEntry() {
   const toast = useToast()
   const { table, id } = useParams()
   const editing = Boolean(id)
-  const validTable = table === 'transactions' || table === 'transfers'
+  const validTable = table === 'transactions' || table === 'transfers' || table === 'split'
   const entry = useQuery({
     queryKey: ['entry', table, id],
     enabled: editing && validTable,
     queryFn: async () => {
+      if (table === 'split') {
+        const { data, error } = await supabase.from('transactions').select('*').eq('split_id', id!).order('created_at')
+        if (error) throw new Error(error.message)
+        if (!data?.length) throw new Error('Transaksi tidak ditemukan')
+        return data as Record<string, unknown>[]
+      }
       const { data, error } = await supabase.from(table!).select('*').eq('id', id!).single()
       if (error) throw new Error(error.message)
       return data as Record<string, unknown>
@@ -41,6 +52,9 @@ export default function AddEntry() {
   const [fee, setFee] = useState('')
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
+  const [splitOn, setSplitOn] = useState(false)
+  const [allocs, setAllocs] = useState<Alloc[]>([])
+  const [editIds, setEditIds] = useState<string[]>([])   // baris lama yang diganti saat menyimpan perubahan
 
   const allAccs = useAllAccounts().data ?? []
   const accs = allAccs.filter((a) => a.is_active || a.id === account || a.id === to)
@@ -49,8 +63,22 @@ export default function AddEntry() {
   // isi formulir dari catatan yang diubah (sekali saja)
   const [filled, setFilled] = useState(false)
   useEffect(() => {
+    if (!editing || !entry.data || filled) return
+    if (Array.isArray(entry.data)) {
+      const rows = entry.data
+      const first = rows[0]
+      const total = round2(rows.reduce((sum, x) => sum + Number(x.amount), 0))
+      setMode('expense'); setDate(String(first.tx_date)); setNote(String(first.note ?? ''))
+      setAccount(String(first.account_id)); setAmount(formatMoneyInput(String(total).replace('.', ',')))
+      setEditIds(rows.map((x) => String(x.id)))
+      if (rows.length < 2) { setCategory(String(first.category_id ?? '')); setFilled(true); return }  // sisa satu alokasi: tampil sebagai transaksi biasa
+      setSplitOn(true)
+      setAllocs(rows.map((x) => ({ key: ++allocKey, category: String(x.category_id ?? ''), amount: formatMoneyInput(String(Number(x.amount)).replace('.', ',')) })))
+      setFilled(true)
+      return
+    }
     const r = entry.data
-    if (!editing || !r || filled) return
+    setEditIds([String(r.id)])
     const amt = Number(r.amount)
     setDate(String(r.tx_date))
     setNote(String(r.note ?? ''))
@@ -67,6 +95,30 @@ export default function AddEntry() {
     setFilled(true)
   }, [entry.data, editing, filled, table])
 
+  const expenseCats = cats.filter((c) => c.type === 'expense' && (c.is_active || allocs.some((a) => a.category === c.id)))
+  const allocated = round2(allocs.reduce((sum, a) => sum + (parseMoney(a.amount || '0') || 0), 0))
+  const totalValue = parseMoney(amount || '0') || 0
+  const remaining = round2(totalValue - allocated)
+  const patchAlloc = (key: number, patch: Partial<Alloc>) => setAllocs(allocs.map((a) => (a.key === key ? { ...a, ...patch } : a)))
+
+  function toggleSplit(on: boolean) {
+    setError('')
+    if (on) setAllocs([newAlloc(category), newAlloc()])
+    else { setCategory(allocs.find((a) => a.category)?.category ?? category); setAllocs([]) }
+    setSplitOn(on)
+  }
+
+  function splitError(total: number): string {
+    if (allocs.length < 2) return 'Split Transaction butuh minimal dua alokasi.'
+    if (allocs.some((a) => !a.category)) return 'Pilih kategori untuk setiap alokasi.'
+    if (new Set(allocs.map((a) => a.category)).size !== allocs.length) return 'Satu kategori hanya boleh dipakai sekali dalam satu transaksi.'
+    if (allocs.some((a) => !(parseMoney(a.amount || '0') > 0))) return 'Nominal setiap alokasi harus lebih dari 0.'
+    const diff = round2(total - allocated)
+    if (diff < 0) return `Total alokasi melebihi nominal transaksi sebesar ${rp(-diff)}.`
+    if (diff > 0) return `Total alokasi masih kurang ${rp(diff)} dari nominal transaksi.`
+    return ''
+  }
+
   const save = useAction(async () => {
     const value = parseMoney(amount)
     if (!value || value <= 0) return { error: { message: 'Isi nominal lebih dari 0.' } }
@@ -77,11 +129,23 @@ export default function AddEntry() {
       const row = { tx_date: date, from_account_id: accountId, to_account_id: to, amount: value, admin_fee: parseMoney(fee || '0') || 0, note: note || null }
       return editing ? supabase.from('transfers').update(row).eq('id', id!) : supabase.from('transfers').insert(row)
     }
+    if (mode === 'expense' && splitOn) {
+      const err = splitError(value)
+      if (err) return { error: { message: err } }
+      const splitId = table === 'split' ? id! : crypto.randomUUID()
+      const rows = allocs.map((a) => ({
+        tx_date: date, type: 'expense', amount: parseMoney(a.amount), category_id: a.category,
+        account_id: accountId, note: note || null, split_id: splitId,
+      }))
+      return supabase.rpc('replace_transactions', { p_delete: editIds, p_rows: rows })
+    }
     if (mode !== 'adjustment' && !category) return { error: { message: 'Pilih kategori.' } }
     const row = {
       tx_date: date, type: mode, amount: mode === 'adjustment' && minus ? -value : value,
       category_id: mode === 'adjustment' ? null : category, account_id: accountId, note: note || null,
     }
+    // mengubah transaksi split menjadi biasa: ganti semua alokasi dengan satu baris, dalam satu transaksi database
+    if (editing && table === 'split') return supabase.rpc('replace_transactions', { p_delete: editIds, p_rows: [{ ...row, split_id: null }] })
     return editing ? supabase.from('transactions').update(row).eq('id', id!) : supabase.from('transactions').insert(row)
   })
 
@@ -98,9 +162,12 @@ export default function AddEntry() {
         }
         writeLast(accountId)
         toast(`${DONE[mode]} ${rp(value)} disimpan`)
-        setAmount(''); setNote(''); setFee(''); setCategory('')
+        setAmount(''); setNote(''); setFee(''); setCategory(''); setSplitOn(false); setAllocs([]); setEditIds([])
       },
-      onError: (err) => setError((err as Error).message),
+      onError: (err) => {
+        const m = (err as Error).message
+        setError(/replace_transactions|split_id/.test(m) ? SPLIT_HINT : m)
+      },
     })
   }
 
@@ -114,7 +181,7 @@ export default function AddEntry() {
       {editing && validTable && <Loading q={entry} />}
       {!editing && <div className="seg" role="tablist" aria-label="Jenis catatan">
         {(['expense', 'income', 'transfer'] as Mode[]).map((m) => (
-          <button key={m} type="button" role="tab" aria-selected={m === mode} className={m === mode ? 'on' : ''} onClick={() => { setMode(m); setCategory(''); setError('') }}>{LABEL[m]}</button>
+          <button key={m} type="button" role="tab" aria-selected={m === mode} className={m === mode ? 'on' : ''} onClick={() => { setMode(m); setCategory(''); setError(''); setSplitOn(false); setAllocs([]) }}>{LABEL[m]}</button>
         ))}
       </div>}
 
@@ -128,45 +195,68 @@ export default function AddEntry() {
           )}
           <label className="amount-field">
             <span className="amount-cur">Rp</span>
-            <input aria-label="Nominal" inputMode="decimal" autoComplete="off" autoFocus placeholder="0"
-              value={amount} onChange={(e) => setAmount(formatMoneyInput(e.target.value))} />
+            <CalcInput aria-label="Nominal" autoFocus placeholder="0" value={amount} onChange={setAmount} />
           </label>
         </div>
 
-        {showCats && (
+        {mode === 'expense' && (
+          <Switch on={splitOn} onChange={toggleSplit} label="Pecah ke beberapa kategori" hint="Bagi satu pengeluaran ke beberapa kategori, misalnya belanja yang isinya makanan dan kebutuhan lain." />
+        )}
+
+        {mode === 'expense' && splitOn && (
+          <fieldset className="alloc-box">
+            <legend>Alokasi kategori</legend>
+            {allocs.map((a, i) => {
+              const rest = remaining > 0 && !(parseMoney(a.amount || '0') > 0) ? remaining : 0
+              return (
+                <div key={a.key} className="alloc">
+                  <Picker label={`Kategori alokasi ${i + 1}`} value={a.category} placeholder="Pilih kategori" onChange={(v) => patchAlloc(a.key, { category: v })}
+                    options={expenseCats.map((c) => { const used = allocs.some((x) => x.key !== a.key && x.category === c.id); return { value: c.id, label: c.name, icon: emoji(c.name, c.icon), disabled: used, hint: used ? 'Sudah dipakai di alokasi lain' : undefined } })} />
+                  <div className="alloc-row">
+                    <span className="bud-input"><i>Rp</i>
+                      <CalcInput aria-label={`Nominal alokasi ${i + 1}`} placeholder="0" value={a.amount} onChange={(v) => patchAlloc(a.key, { amount: v })} />
+                    </span>
+                    {rest > 0 && <button type="button" className="link" onClick={() => patchAlloc(a.key, { amount: formatMoneyInput(String(rest).replace('.', ',')) })}>Isi sisa</button>}
+                    {allocs.length > 2 && (
+                      <button type="button" className="icon-btn mini" aria-label={`Hapus alokasi ${i + 1}`} title="Hapus alokasi" onClick={() => setAllocs(allocs.filter((x) => x.key !== a.key))}><Icon name="close" /></button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+            <button type="button" className="ghost small-btn alloc-add" disabled={allocs.length >= expenseCats.length} onClick={() => setAllocs([...allocs, newAlloc()])}><Icon name="plus" />Tambah alokasi</button>
+            <p className={'alloc-sum ' + (totalValue > 0 && remaining === 0 ? 'ok' : remaining < 0 ? 'bad' : '')} role="status">
+              {totalValue === 0 ? 'Isi nominal transaksi di atas dulu.'
+                : remaining === 0 ? `Pas: ${rp(allocated)} dari ${rp(totalValue)} sudah dialokasikan.`
+                : remaining > 0 ? `Dialokasikan ${rp(allocated)} dari ${rp(totalValue)}. Sisa ${rp(remaining)}.`
+                : `Dialokasikan ${rp(allocated)} dari ${rp(totalValue)}. Lebih ${rp(-remaining)}.`}
+            </p>
+          </fieldset>
+        )}
+
+        {showCats && !(mode === 'expense' && splitOn) && (
           <fieldset>
             <legend>Kategori</legend>
-            <div className="chips">
-              {list.map((c) => (
-                <button key={c.id} type="button" className={'chip' + (category === c.id ? ' on' : '')} aria-pressed={category === c.id} onClick={() => setCategory(c.id)}>
-                  <span aria-hidden="true">{emoji(c.name, c.icon)}</span>{c.name}
-                </button>
-              ))}
-            </div>
+            <Picker label="Kategori" value={category} placeholder="Pilih kategori" onChange={setCategory}
+              options={list.map((c) => ({ value: c.id, label: c.name, icon: emoji(c.name, c.icon) }))} />
           </fieldset>
         )}
 
         <fieldset>
           <legend>{mode === 'transfer' ? 'Dari akun' : mode === 'income' ? 'Masuk ke akun' : 'Akun'}</legend>
-          <div className="chips">
-            {accs.map((a) => (
-              <button key={a.id} type="button" className={'chip' + (accountId === a.id ? ' on' : '')} aria-pressed={accountId === a.id} onClick={() => setAccount(a.id)}>{a.name}</button>
-            ))}
-          </div>
+          <Picker label={mode === 'transfer' ? 'Dari akun' : mode === 'income' ? 'Masuk ke akun' : 'Akun'} value={accountId} placeholder="Pilih akun" onChange={setAccount}
+            options={accs.map((a) => ({ value: a.id, label: a.name }))} />
         </fieldset>
 
         {mode === 'transfer' && (
           <>
             <fieldset>
               <legend>Ke akun</legend>
-              <div className="chips">
-                {accs.filter((a) => a.id !== accountId).map((a) => (
-                  <button key={a.id} type="button" className={'chip' + (to === a.id ? ' on' : '')} aria-pressed={to === a.id} onClick={() => setTo(a.id)}>{a.name}</button>
-                ))}
-              </div>
+              <Picker label="Ke akun" value={to} placeholder="Pilih akun tujuan" onChange={setTo}
+                options={accs.filter((a) => a.id !== accountId).map((a) => ({ value: a.id, label: a.name }))} />
             </fieldset>
             <label className="field">Biaya admin (opsional)
-              <input inputMode="decimal" placeholder="0" value={fee} onChange={(e) => setFee(formatMoneyInput(e.target.value))} />
+              <CalcInput aria-label="Biaya admin" placeholder="0" value={fee} onChange={setFee} />
             </label>
           </>
         )}

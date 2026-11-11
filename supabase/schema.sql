@@ -37,6 +37,7 @@ create table transactions (
   category_id  uuid references categories(id),
   account_id   uuid not null references accounts(id),
   note         text,
+  split_id     uuid,                    -- baris dengan split_id sama = satu transaksi yang dibagi ke beberapa kategori
   created_at   timestamptz not null default now(),
   check (type = 'adjustment' or amount > 0),
   check (type = 'adjustment' or category_id is not null)
@@ -94,3 +95,49 @@ create policy own_rows on budgets      for all using (user_id = auth.uid()) with
 grant usage on schema public to authenticated;
 grant select, insert, update, delete on accounts, categories, transactions, transfers, budgets to authenticated;
 grant select on account_balances to authenticated;
+
+-- ----- Split Transaction (juga ada di migrations/002_split_transaction.sql) -----
+-- satu kategori hanya boleh muncul sekali dalam satu transaksi split
+create unique index if not exists transactions_split_category_uniq
+  on transactions (split_id, category_id) where split_id is not null;
+create index if not exists transactions_split_idx
+  on transactions (user_id, split_id) where split_id is not null;
+
+-- Hapus baris lama dan simpan baris baru dalam SATU transaksi database,
+-- supaya ubah/simpan transaksi beserta seluruh alokasinya berhasil semua atau batal semua.
+-- security invoker: aturan RLS (user_id = auth.uid()) tetap berlaku.
+create or replace function replace_transactions(p_delete uuid[], p_rows jsonb)
+returns void
+language plpgsql
+security invoker
+as $$
+declare
+  g record;
+begin
+  -- validasi tiap grup split: minimal 2 alokasi, kategori berbeda, nominal > 0
+  for g in
+    select r->>'split_id' as sid, count(*) as n,
+           count(distinct r->>'category_id') as cats,
+           bool_and(coalesce((r->>'category_id'), '') <> '') as all_cat,
+           bool_and((r->>'amount')::numeric > 0) as all_pos
+    from jsonb_array_elements(p_rows) r
+    where coalesce(r->>'split_id', '') <> ''
+    group by r->>'split_id'
+  loop
+    if g.n < 2 then raise exception 'Split transaction butuh minimal dua alokasi'; end if;
+    if not g.all_cat then raise exception 'Setiap alokasi harus punya kategori'; end if;
+    if g.cats <> g.n then raise exception 'Kategori tidak boleh duplikat dalam satu transaksi'; end if;
+    if not g.all_pos then raise exception 'Nominal alokasi harus lebih dari 0'; end if;
+  end loop;
+
+  delete from transactions where id = any(p_delete);
+
+  insert into transactions (tx_date, type, amount, category_id, account_id, note, split_id)
+  select (r->>'tx_date')::date, (r->>'type')::tx_type, (r->>'amount')::numeric,
+         nullif(r->>'category_id', '')::uuid, (r->>'account_id')::uuid, nullif(r->>'note', ''),
+         nullif(r->>'split_id', '')::uuid
+  from jsonb_array_elements(p_rows) r;
+end;
+$$;
+
+grant execute on function replace_transactions(uuid[], jsonb) to authenticated;
