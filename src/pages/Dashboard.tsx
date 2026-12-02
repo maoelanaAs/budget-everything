@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Bar, Icon, Loading, MonthPicker, PrivacyButton, emoji } from '../components'
-import { useAccounts, useBalances, useBudgets, useCategories, useTransactions, useTransfers } from '../data'
+import { useAccounts, useBalances, useBudgets, useCategories, useDebts, useDebtTx, useTransactions, useTransfers } from '../data'
 import { dayLabel, daysLeft, monthLabel, monthStart, rp } from '../format'
 import { today } from '../format'
 import { GRP_LABEL, type Grp } from '../types'
+import { debtStats, dirLabel, dueBadge } from '../debts'
 
 export default function Dashboard() {
   const thisMonth = monthStart(new Date())
@@ -14,6 +15,12 @@ export default function Dashboard() {
   const txs = useTransactions(start)
   const balances = useBalances()
   const transfers = useTransfers(start)
+  const debts = useDebts()
+  const dtx = useDebtTx()
+  const dueSoon = useMemo(
+    () => debtStats(debts.data ?? [], dtx.data ?? []).filter((x) => !x.settled && x.daysToDue !== null && x.daysToDue <= 3).sort((a, b) => a.daysToDue! - b.daysToDue!).slice(0, 3),
+    [debts.data, dtx.data],
+  )
   const accounts = useAccounts()
   const accName = useMemo(() => new Map((accounts.data ?? []).map((a) => [a.id, a.name])), [accounts.data])
 
@@ -99,6 +106,24 @@ export default function Dashboard() {
           <p className="hero-num">{rp(remaining)}</p>
           <Bar ratio={d.totalBudget ? d.totalSpent / d.totalBudget : 0} tone="ink" />
           <p className="hero-sub">Terpakai {rp(d.totalSpent)} dari anggaran {rp(d.totalBudget)}.</p>
+        </section>
+      )}
+
+      {start === thisMonth && dueSoon.length > 0 && (
+        <section className="sheet" aria-label="Pengingat jatuh tempo">
+          <div className="sheet-head"><div><h3>Jatuh tempo</h3><span className="muted small">Utang dan piutang yang perlu diurus</span></div></div>
+          {dueSoon.map((x) => {
+            const b = dueBadge(x)!
+            return (
+              <Link key={x.debt.id} to={`/utang/${x.debt.id}`} className="cat dbt-row">
+                <span className="emo" aria-hidden="true">{x.debt.direction === 'owe' ? '📥' : '📤'}</span>
+                <div className="cat-body">
+                  <div className="line"><span>{dirLabel(x.debt)}: {x.debt.person}</span><span>{rp(x.remaining)}</span></div>
+                  <span className="muted small"><span className={'badge ' + b.tone}>{b.text}</span></span>
+                </div>
+              </Link>
+            )
+          })}
         </section>
       )}
 

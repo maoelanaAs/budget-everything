@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from './supabase'
-import type { Account, Balance, Budget, Category, Transfer, Tx } from './types'
+import type { Account, Balance, Budget, Category, Debt, Transfer, Tx } from './types'
 import { monthEnd } from './format'
 
 const n = (v: unknown) => Number(v ?? 0)
@@ -86,6 +86,25 @@ export const useBudgets = (start: string) =>
     queryFn: async () => {
       const rows = check(await supabase.from('budgets').select('*').eq('period_start', start))
       return (rows as Budget[]).map((b) => ({ ...b, amount: n(b.amount) }))
+    },
+  })
+
+export const useDebts = () =>
+  useQuery({
+    queryKey: ['debts'],
+    queryFn: async () => {
+      const rows = check(await supabase.from('debts').select('*').order('created_on', { ascending: false }).order('created_at', { ascending: false }))
+      return (rows as Debt[]).map((d) => ({ ...d, principal: n(d.principal), interest: n(d.interest) }))
+    },
+  })
+
+/** Semua baris yang terkait utang: uang pokok (type 'debt', nominal bertanda) dan bagian bunga (expense/income, punya debt_id). */
+export const useDebtTx = () =>
+  useQuery({
+    queryKey: ['debt-tx'],
+    queryFn: async () => {
+      const rows = check(await supabase.from('transactions').select('*').not('debt_id', 'is', null).order('tx_date', { ascending: false }).order('created_at', { ascending: false }))
+      return (rows as Tx[]).map((t) => ({ ...t, amount: n(t.amount) }))
     },
   })
 

@@ -1,16 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Icon, Loading, MonthPicker, emoji, useToast } from '../components'
-import { useAccounts, useAction, useCategories, useTransactions, useTransfers } from '../data'
+import { useAccounts, useAction, useCategories, useDebts, useTransactions, useTransfers } from '../data'
 import { dayLabel, monthStart, rp } from '../format'
 import { supabase } from '../supabase'
 
-type Kind = 'expense' | 'income' | 'transfer' | 'adjustment'
-interface Row { key: string; date: string; table: 'transactions' | 'transfers'; id: string; kind: Kind; icon: string; title: string; sub: string; amount: number; splitId?: string; splitCount?: number }
+type Kind = 'expense' | 'income' | 'transfer' | 'adjustment' | 'debt'
+interface Row { key: string; date: string; table: 'transactions' | 'transfers'; id: string; kind: Kind; icon: string; title: string; sub: string; amount: number; splitId?: string; splitCount?: number; editPath?: string; payGroup?: string }
 
 const FILTERS: { v: '' | Kind; label: string }[] = [
   { v: '', label: 'Semua' }, { v: 'expense', label: 'Pengeluaran' }, { v: 'income', label: 'Pemasukan' },
-  { v: 'transfer', label: 'Pindah saldo' }, { v: 'adjustment', label: 'Koreksi' },
+  { v: 'transfer', label: 'Pindah saldo' }, { v: 'debt', label: 'Utang' }, { v: 'adjustment', label: 'Koreksi' },
 ]
 
 export default function Transactions() {
@@ -25,7 +25,10 @@ export default function Transactions() {
   const trs = useTransfers(start)
   const cats = useCategories()
   const accs = useAccounts()
-  const del = useAction(({ table, id }: { table: string; id: string }) => supabase.from(table).delete().eq('id', id))
+  const debts = useDebts()
+  // pembayaran utang (pokok + bunga) dihapus bersama lewat payment_id
+  const del = useAction(({ table, id, payGroup }: { table: string; id: string; payGroup?: string }) =>
+    payGroup ? supabase.from('transactions').delete().eq('payment_id', payGroup) : supabase.from(table).delete().eq('id', id))
 
   const rows = useMemo<Row[]>(() => {
     const cn = new Map((cats.data ?? []).map((c) => [c.id, c.name]))
@@ -34,13 +37,25 @@ export default function Transactions() {
     // setiap alokasi split tampil sebagai baris sendiri; split_id hanya dipakai untuk tanda dan tombol ubah
     const splitCount = new Map<string, number>()
     for (const t of txs.data ?? []) if (t.split_id) splitCount.set(t.split_id, (splitCount.get(t.split_id) ?? 0) + 1)
+    const dm = new Map((debts.data ?? []).map((d) => [d.id, d]))
     const a: Row[] = (txs.data ?? []).map((t) => {
+      if (t.type === 'debt') {
+        const d = t.debt_id ? dm.get(t.debt_id) : undefined
+        const who = d?.person ?? 'Tanpa nama'
+        const opening = d ? Math.sign(t.amount) === (d.direction === 'owe' ? 1 : -1) : false
+        const title = !d ? 'Utang & piutang' : d.direction === 'owe' ? (opening ? `Pinjaman dari ${who}` : `Bayar utang ke ${who}`) : opening ? `Pinjaman ke ${who}` : `Pembayaran dari ${who}`
+        return {
+          key: 't' + t.id, date: t.tx_date, table: 'transactions', id: t.id, kind: 'debt', icon: '🤝', title,
+          sub: [an.get(t.account_id), t.note].filter(Boolean).join(' – '), amount: t.amount, editPath: t.debt_id ? `/utang/${t.debt_id}` : undefined, payGroup: t.payment_id ?? undefined,
+        }
+      }
       const name = t.type === 'adjustment' ? 'Koreksi saldo' : cn.get(t.category_id ?? '') ?? 'Tanpa kategori'
       return {
         key: 't' + t.id, date: t.tx_date, table: 'transactions', id: t.id, kind: t.type,
         icon: t.type === 'adjustment' ? '⚖️' : emoji(name, ci.get(t.category_id ?? '')), title: name,
         sub: [t.split_id ? `Bagian dari split (${splitCount.get(t.split_id)} kategori)` : '', an.get(t.account_id), t.note].filter(Boolean).join(' – '), amount: t.amount,
         splitId: t.split_id ?? undefined,
+        editPath: t.debt_id ? `/utang/${t.debt_id}` : undefined, payGroup: t.payment_id ?? undefined,
       }
     })
     const b: Row[] = (trs.data ?? []).map((t) => ({
@@ -49,7 +64,7 @@ export default function Transactions() {
       sub: [t.admin_fee ? `Biaya admin ${rp(t.admin_fee)}` : '', t.note].filter(Boolean).join(' – '), amount: t.amount,
     }))
     return [...a, ...b].sort((x, y) => (x.date < y.date ? 1 : -1))
-  }, [txs.data, trs.data, cats.data, accs.data])
+  }, [txs.data, trs.data, cats.data, accs.data, debts.data])
 
   const shown = rows.filter((r) => (!kind || r.kind === kind) && (!q || (r.title + ' ' + r.sub).toLowerCase().includes(q.toLowerCase())))
   const days = [...new Set(shown.map((r) => r.date))]
@@ -58,13 +73,13 @@ export default function Transactions() {
   const money = (r: Row) =>
     r.kind === 'expense' ? <b className="neg">-{rp(r.amount)}</b>
     : r.kind === 'income' ? <b className="pos">+{rp(r.amount)}</b>
-    : r.kind === 'adjustment' ? <b className={r.amount < 0 ? 'neg' : 'pos'}>{r.amount < 0 ? '-' : '+'}{rp(Math.abs(r.amount))}</b>
+    : r.kind === 'adjustment' || r.kind === 'debt' ? <b className={r.amount < 0 ? 'neg' : 'pos'}>{r.amount < 0 ? '-' : '+'}{rp(Math.abs(r.amount))}</b>
     : <b>{rp(r.amount)}</b>
 
   function remove(r: Row) {
-    const note = r.splitId ? ' Ini bagian dari transaksi split; alokasi lain tidak ikut terhapus.' : ''
+    const note = r.payGroup ? ' Bagian pokok dan bunga dari pembayaran ini ikut terhapus.' : r.splitId ? ' Ini bagian dari transaksi split; alokasi lain tidak ikut terhapus.' : ''
     if (!confirm(`Hapus "${r.title}" sebesar ${rp(Math.abs(r.amount))}? Saldo akun dan anggaran akan dihitung ulang.${note}`)) return
-    del.mutate({ table: r.table, id: r.id }, { onSuccess: () => { setOpen(''); toast('Catatan dihapus') } })
+    del.mutate({ table: r.table, id: r.id, payGroup: r.payGroup }, { onSuccess: () => { setOpen(''); toast('Catatan dihapus') } })
   }
 
   return (
@@ -110,7 +125,7 @@ export default function Transactions() {
                   </button>
                   {open === r.key && (
                     <div className="tx-actions">
-                      <button className="icon-btn" aria-label="Ubah catatan" title={r.splitId ? 'Ubah seluruh transaksi split' : 'Ubah'} onClick={() => nav(r.splitId ? `/ubah/split/${r.splitId}` : `/ubah/${r.table}/${r.id}`)}><Icon name="edit" /></button>
+                      <button className="icon-btn" aria-label="Ubah catatan" title={r.editPath ? 'Buka detail utang' : r.splitId ? 'Ubah seluruh transaksi split' : 'Ubah'} onClick={() => nav(r.editPath ?? (r.splitId ? `/ubah/split/${r.splitId}` : `/ubah/${r.table}/${r.id}`))}><Icon name="edit" /></button>
                       <button className="icon-btn danger" aria-label="Hapus catatan" title="Hapus" onClick={() => remove(r)}><Icon name="trash" /></button>
                     </div>
                   )}

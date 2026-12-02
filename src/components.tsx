@@ -14,7 +14,7 @@ export const emoji = (name: string, icon?: string | null) => icon || EMOJI[name]
 
 /* ---------- ikon navigasi ---------- */
 const P = { fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
-export function Icon({ name }: { name: 'home' | 'list' | 'plus' | 'target' | 'logout' | 'search' | 'chevron' | 'edit' | 'trash' | 'user' | 'close' | 'wallet' | 'settings' | 'back' | 'tag' | 'chart' | 'eye' | 'eyeoff' }) {
+export function Icon({ name }: { name: 'home' | 'list' | 'plus' | 'target' | 'logout' | 'search' | 'chevron' | 'edit' | 'trash' | 'user' | 'close' | 'wallet' | 'settings' | 'back' | 'tag' | 'chart' | 'eye' | 'eyeoff' | 'swap' }) {
   const d: Record<string, ReactNode> = {
     home: <path d="M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10" />,
     list: <path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" />,
@@ -29,6 +29,7 @@ export function Icon({ name }: { name: 'home' | 'list' | 'plus' | 'target' | 'lo
     settings: <path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5" />,
     back: <path d="m15 6-6 6 6 6" />,
     tag: <><path d="M3.5 12.5V4.5h8l9 9-8 8-9-9Z" /><path d="M8 8.5h.01" /></>,
+    swap: <path d="M7 8h13l-3-3M17 16H4l3 3" />,
     chart: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
     eye: <><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z" /><circle cx="12" cy="12" r="2.8" /></>,
     eyeoff: <><path d="M3 3l18 18M10.6 5.6A10 10 0 0 1 12 5.5C18.4 5.5 22 12 22 12a17 17 0 0 1-3.2 3.9M6.5 7.2A17 17 0 0 0 2 12s3.6 6.5 10 6.5c1.5 0 2.8-.3 4-.8" /><path d="M9.9 9.9a2.8 2.8 0 0 0 4 4" /></>,
